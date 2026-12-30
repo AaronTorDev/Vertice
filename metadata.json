@@ -1,0 +1,6 @@
+{
+  "name": "Vértice",
+  "description": "Juego de cartas multijugador en tiempo real inspirado en la mecánica clásica costarricense, con salas privadas, emparejamiento y nuevo diseño geométrico.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
