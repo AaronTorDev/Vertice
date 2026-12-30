@@ -9,6 +9,7 @@ import {
   runTransaction,
   serverTimestamp,
   where,
+  type Firestore,
   type Timestamp,
   type Unsubscribe,
 } from 'firebase/firestore';
@@ -28,6 +29,13 @@ import type {
 } from '../../shared/types.ts';
 import { chooseBotAction, chooseBotSwapPair } from './bot.ts';
 import { db, handleFirestoreError, OperationType } from './firebase.ts';
+
+function requireDb(): Firestore {
+  if (!db) {
+    throw new Error('Faltan variables de entorno VITE_FIREBASE_* para conectar con Firestore.');
+  }
+  return db;
+}
 
 const ROOMS_COLLECTION = 'rooms';
 const ROOM_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -134,6 +142,10 @@ export function subscribeToOpenRooms(
   onRooms: (rooms: OpenRoomSummary[]) => void,
   onError: (err: Error) => void
 ): Unsubscribe {
+  if (!db) {
+    onRooms([]);
+    return () => {};
+  }
   const path = ROOMS_COLLECTION;
   const q = query(
     collection(db, path),
@@ -179,6 +191,10 @@ export function subscribeToRoom(
   onMissing: () => void,
   onError: (err: Error) => void
 ): Unsubscribe {
+  if (!db) {
+    onMissing();
+    return () => {};
+  }
   const code = sanitizeRoomCode(roomCode);
   const path = `${ROOMS_COLLECTION}/${code}`;
   return onSnapshot(
@@ -204,6 +220,7 @@ export function subscribeToRoom(
 }
 
 export async function findActiveRoomForUser(uid: string): Promise<string | null> {
+  if (!db) return null;
   const path = ROOMS_COLLECTION;
   try {
     const q = query(
@@ -231,12 +248,13 @@ export async function createRoomInFirestore(
   isPrivate: boolean
 ): Promise<RoomActionResult> {
   const name = sanitizeName(rawName);
+  const firestore = requireDb();
   for (let attempt = 0; attempt < 8; attempt++) {
     const code = generateRoomCode();
-    const roomRef = doc(db, ROOMS_COLLECTION, code);
+    const roomRef = doc(firestore, ROOMS_COLLECTION, code);
     const path = `${ROOMS_COLLECTION}/${code}`;
     try {
-      const created = await runTransaction(db, async (tx) => {
+      const created = await runTransaction(firestore, async (tx) => {
         const existing = await tx.get(roomRef);
         if (existing.exists()) return false;
 
@@ -278,11 +296,12 @@ export async function joinRoomInFirestore(
     return { ok: false, error: 'Código de sala inválido.' };
   }
   const name = sanitizeName(rawName);
-  const roomRef = doc(db, ROOMS_COLLECTION, code);
+  const firestore = requireDb();
+  const roomRef = doc(firestore, ROOMS_COLLECTION, code);
   const path = `${ROOMS_COLLECTION}/${code}`;
 
   try {
-    return await runTransaction(db, async (tx) => {
+    return await runTransaction(firestore, async (tx) => {
       const snap = await tx.get(roomRef);
       if (!snap.exists()) {
         return { ok: false, error: `No existe una sala con el código ${code}.` };
@@ -322,9 +341,10 @@ export async function quickMatchInFirestore(
   preferredMax: 0 | 2 | 3 | 4
 ): Promise<RoomActionResult> {
   const path = ROOMS_COLLECTION;
+  const firestore = requireDb();
   try {
     const q = query(
-      collection(db, path),
+      collection(firestore, path),
       where('isPrivate', '==', false),
       where('phase', '==', 'WAITING'),
       limit(25)
@@ -356,11 +376,12 @@ export async function leaveRoomInFirestore(
 ): Promise<RoomActionResult> {
   const code = sanitizeRoomCode(rawCode);
   if (!code) return { ok: true };
-  const roomRef = doc(db, ROOMS_COLLECTION, code);
+  const firestore = requireDb();
+  const roomRef = doc(firestore, ROOMS_COLLECTION, code);
   const path = `${ROOMS_COLLECTION}/${code}`;
 
   try {
-    const shouldDelete = await runTransaction(db, async (tx) => {
+    const shouldDelete = await runTransaction(firestore, async (tx) => {
       const snap = await tx.get(roomRef);
       if (!snap.exists()) return false;
       const data = snap.data() as FirestoreRoomDoc;
@@ -433,11 +454,12 @@ async function mutateRoomState(
   mutator: (state: GameState, data: FirestoreRoomDoc) => { ok: boolean; error?: string }
 ): Promise<RoomActionResult> {
   const code = sanitizeRoomCode(roomCode);
-  const roomRef = doc(db, ROOMS_COLLECTION, code);
+  const firestore = requireDb();
+  const roomRef = doc(firestore, ROOMS_COLLECTION, code);
   const path = `${ROOMS_COLLECTION}/${code}`;
 
   try {
-    return await runTransaction(db, async (tx) => {
+    return await runTransaction(firestore, async (tx) => {
       const snap = await tx.get(roomRef);
       if (!snap.exists()) {
         return { ok: false, error: 'La sala ya no existe.' };
@@ -549,6 +571,7 @@ export async function executeAutoTurnInFirestore(
   expectedActionId: number,
   markAfk: boolean
 ): Promise<void> {
+  if (!db) return;
   const code = sanitizeRoomCode(roomCode);
   const roomRef = doc(db, ROOMS_COLLECTION, code);
   try {

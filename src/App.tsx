@@ -138,6 +138,10 @@ export default function App() {
 
   // Firebase Auth readiness gate
   useEffect(() => {
+    if (!auth) {
+      setAuthReady(true);
+      return;
+    }
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       setAuthUser(user);
       setAuthReady(true);

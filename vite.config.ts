@@ -2,10 +2,39 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, loadEnv} from 'vite';
 
-export default defineConfig(() => {
+export default defineConfig(({mode}) => {
+  const env = loadEnv(mode, process.cwd(), '');
+  const firebaseDefines: Record<string, string> = {};
+
+  if (!env.VITE_FIREBASE_API_KEY) {
+    const localConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(localConfigPath)) {
+      try {
+        const cfg = JSON.parse(fs.readFileSync(localConfigPath, 'utf-8')) as Record<string, string>;
+        const mapping: Record<string, string | undefined> = {
+          VITE_FIREBASE_API_KEY: cfg.apiKey,
+          VITE_FIREBASE_AUTH_DOMAIN: cfg.authDomain,
+          VITE_FIREBASE_PROJECT_ID: cfg.projectId,
+          VITE_FIREBASE_STORAGE_BUCKET: cfg.storageBucket,
+          VITE_FIREBASE_MESSAGING_SENDER_ID: cfg.messagingSenderId,
+          VITE_FIREBASE_APP_ID: cfg.appId,
+          VITE_FIREBASE_DATABASE_ID: cfg.firestoreDatabaseId,
+        };
+        for (const [key, value] of Object.entries(mapping)) {
+          if (value) {
+            firebaseDefines[`import.meta.env.${key}`] = JSON.stringify(value);
+          }
+        }
+      } catch {
+        // Ignore malformed local fallback file
+      }
+    }
+  }
+
   return {
+    define: firebaseDefines,
     plugins: [
       react(),
       tailwindcss(),
