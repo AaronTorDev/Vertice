@@ -104,8 +104,14 @@ export function handleFirestoreError(
 
 export async function signInWithGoogle(): Promise<User> {
   if (!auth) {
+    const missing: string[] = [];
+    if (!firebaseConfig.apiKey) missing.push('FIREBASE_API_KEY');
+    if (!firebaseConfig.authDomain) missing.push('FIREBASE_AUTH_DOMAIN');
+    if (!firebaseConfig.projectId) missing.push('FIREBASE_PROJECT_ID');
+    if (!firebaseConfig.appId) missing.push('FIREBASE_APP_ID');
+    if (!firestoreDatabaseId) missing.push('FIREBASE_DATABASE_ID');
     throw new Error(
-      'Faltan variables de entorno VITE_FIREBASE_* en este despliegue.'
+      `Faltan variables de entorno en Vercel: ${missing.join(', ')}.`
     );
   }
   const result = await signInWithPopup(auth, googleProvider);

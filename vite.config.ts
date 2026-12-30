@@ -6,30 +6,49 @@ import {defineConfig, loadEnv} from 'vite';
 
 export default defineConfig(({mode}) => {
   const env = loadEnv(mode, process.cwd(), '');
-  const firebaseDefines: Record<string, string> = {};
+  let localCfg: Record<string, string> = {};
+  const localConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  if (fs.existsSync(localConfigPath)) {
+    try {
+      localCfg = JSON.parse(fs.readFileSync(localConfigPath, 'utf-8')) as Record<string, string>;
+    } catch {
+      // Ignore malformed local fallback file
+    }
+  }
 
-  if (!env.VITE_FIREBASE_API_KEY) {
-    const localConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
-    if (fs.existsSync(localConfigPath)) {
-      try {
-        const cfg = JSON.parse(fs.readFileSync(localConfigPath, 'utf-8')) as Record<string, string>;
-        const mapping: Record<string, string | undefined> = {
-          VITE_FIREBASE_API_KEY: cfg.apiKey,
-          VITE_FIREBASE_AUTH_DOMAIN: cfg.authDomain,
-          VITE_FIREBASE_PROJECT_ID: cfg.projectId,
-          VITE_FIREBASE_STORAGE_BUCKET: cfg.storageBucket,
-          VITE_FIREBASE_MESSAGING_SENDER_ID: cfg.messagingSenderId,
-          VITE_FIREBASE_APP_ID: cfg.appId,
-          VITE_FIREBASE_DATABASE_ID: cfg.firestoreDatabaseId,
-        };
-        for (const [key, value] of Object.entries(mapping)) {
-          if (value) {
-            firebaseDefines[`import.meta.env.${key}`] = JSON.stringify(value);
-          }
-        }
-      } catch {
-        // Ignore malformed local fallback file
-      }
+  const pick = (...keys: string[]): string | undefined => {
+    for (const key of keys) {
+      const value = env[key] || process.env[key];
+      if (value && value.trim()) return value.trim();
+    }
+    return undefined;
+  };
+
+  const resolved: Record<string, string | undefined> = {
+    VITE_FIREBASE_API_KEY: pick('VITE_FIREBASE_API_KEY', 'FIREBASE_API_KEY') || localCfg.apiKey,
+    VITE_FIREBASE_AUTH_DOMAIN:
+      pick('VITE_FIREBASE_AUTH_DOMAIN', 'FIREBASE_AUTH_DOMAIN') || localCfg.authDomain,
+    VITE_FIREBASE_PROJECT_ID:
+      pick('VITE_FIREBASE_PROJECT_ID', 'FIREBASE_PROJECT_ID') || localCfg.projectId,
+    VITE_FIREBASE_STORAGE_BUCKET:
+      pick('VITE_FIREBASE_STORAGE_BUCKET', 'FIREBASE_STORAGE_BUCKET') || localCfg.storageBucket,
+    VITE_FIREBASE_MESSAGING_SENDER_ID:
+      pick('VITE_FIREBASE_MESSAGING_SENDER_ID', 'FIREBASE_MESSAGING_SENDER_ID') ||
+      localCfg.messagingSenderId,
+    VITE_FIREBASE_APP_ID: pick('VITE_FIREBASE_APP_ID', 'FIREBASE_APP_ID') || localCfg.appId,
+    VITE_FIREBASE_DATABASE_ID:
+      pick(
+        'VITE_FIREBASE_DATABASE_ID',
+        'FIREBASE_DATABASE_ID',
+        'VITE_FIREBASE_FIRESTORE_DATABASE_ID',
+        'FIREBASE_FIRESTORE_DATABASE_ID'
+      ) || localCfg.firestoreDatabaseId,
+  };
+
+  const firebaseDefines: Record<string, string> = {};
+  for (const [key, value] of Object.entries(resolved)) {
+    if (value) {
+      firebaseDefines[`import.meta.env.${key}`] = JSON.stringify(value);
     }
   }
 
