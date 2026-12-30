@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   confirmPlayerSwap,
   createInitialGameState,
@@ -8,13 +9,7 @@ import {
   swapPlayerCards,
   toPublicSnapshot,
 } from '../shared/gameEngine.ts';
-import type {
-  ClientMessage,
-  GameState,
-  OpenRoomSummary,
-  PublicGameSnapshot,
-  ServerMessage,
-} from '../shared/types.ts';
+import type { GameState, OpenRoomSummary } from '../shared/types.ts';
 import { GameTable } from './components/GameTable.tsx';
 import { LobbyView } from './components/LobbyView.tsx';
 import { RulesModal } from './components/RulesModal.tsx';
@@ -25,19 +20,37 @@ import {
   setSoundEnabled,
 } from './lib/audio.ts';
 import { chooseBotAction, chooseBotSwapPair } from './lib/bot.ts';
+import { auth, signInWithGoogle, signOutUser } from './lib/firebase.ts';
+import {
+  confirmSwapInFirestore,
+  createRoomInFirestore,
+  eatPileInFirestore,
+  executeAutoTurnInFirestore,
+  findActiveRoomForUser,
+  joinRoomInFirestore,
+  leaveRoomInFirestore,
+  playAgainInFirestore,
+  playCardsInFirestore,
+  quickMatchInFirestore,
+  setAutoPlayInFirestore,
+  startGameInFirestore,
+  subscribeToOpenRooms,
+  subscribeToRoom,
+  swapCardsInFirestore,
+} from './lib/firestoreRooms.ts';
 
-const CLIENT_ID_KEY = 'vertice_client_id';
+const LOCAL_ID_KEY = 'vertice_client_id';
 const PLAYER_NAME_KEY = 'vertice_player_name';
 
-function getOrCreateClientId(): string {
+function getOrCreateLocalId(): string {
   try {
-    const existing = sessionStorage.getItem(CLIENT_ID_KEY);
+    const existing = sessionStorage.getItem(LOCAL_ID_KEY);
     if (existing) return existing;
-    const created = `usr_${Math.random().toString(36).slice(2, 11)}_${Date.now().toString(36)}`;
-    sessionStorage.setItem(CLIENT_ID_KEY, created);
+    const created = `local_${Math.random().toString(36).slice(2, 11)}_${Date.now().toString(36)}`;
+    sessionStorage.setItem(LOCAL_ID_KEY, created);
     return created;
   } catch {
-    return `usr_${Math.random().toString(36).slice(2, 11)}`;
+    return `local_${Math.random().toString(36).slice(2, 11)}`;
   }
 }
 
@@ -58,20 +71,49 @@ function getInitialRoomFromUrl(): string {
   }
 }
 
+function extractFriendlyError(err: unknown, fallback: string): string {
+  if (err instanceof Error) {
+    try {
+      const parsed = JSON.parse(err.message) as { error?: string };
+      if (parsed?.error) {
+        if (parsed.error.includes('Missing or insufficient permissions')) {
+          return 'Permiso denegado por las reglas de la sala.';
+        }
+        return parsed.error;
+      }
+    } catch {
+      if (err.message.includes('popup-closed-by-user')) {
+        return 'Inicio de sesión cancelado.';
+      }
+      if (err.message.includes('unauthorized-domain')) {
+        return 'Agrega este dominio en Firebase Console > Authentication > Authorized domains.';
+      }
+      if (err.message.includes('popup-blocked')) {
+        return 'El navegador bloqueó la ventana emergente de Google.';
+      }
+      return err.message;
+    }
+  }
+  return fallback;
+}
+
 const BOT_NAMES = ['Sora', 'Nadir', 'Tala'];
 
 export default function App() {
-  const clientIdRef = useRef<string>(getOrCreateClientId());
-  const wsRef = useRef<WebSocket | null>(null);
-  const reconnectTimerRef = useRef<number | null>(null);
+  const localIdRef = useRef<string>(getOrCreateLocalId());
   const lastSoundActionRef = useRef<number>(-1);
   const botTimerRef = useRef<number | null>(null);
+  const onlineTimerRef = useRef<number | null>(null);
+
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [busyAction, setBusyAction] = useState(false);
 
   const [playerName, setPlayerName] = useState<string>(getInitialName());
-  const [connected, setConnected] = useState(false);
-  const [onlineCount, setOnlineCount] = useState(1);
   const [openRooms, setOpenRooms] = useState<OpenRoomSummary[]>([]);
-  const [snapshot, setSnapshot] = useState<PublicGameSnapshot | null>(null);
+  const [activeRoomCode, setActiveRoomCode] = useState<string | null>(null);
+  const [onlineState, setOnlineState] = useState<GameState | null>(null);
   const [practiceState, setPracticeState] = useState<GameState | null>(null);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [soundOn, setSoundOn] = useState(isSoundEnabled());
@@ -82,7 +124,7 @@ export default function App() {
     setToast(message);
     window.setTimeout(() => {
       setToast((curr) => (curr === message ? null : curr));
-    }, 3400);
+    }, 4200);
   }, []);
 
   const handleNameChange = useCallback((name: string) => {
@@ -94,81 +136,87 @@ export default function App() {
     }
   }, []);
 
-  const sendWs = useCallback((msg: ClientMessage) => {
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(msg));
-    }
+  // Firebase Auth readiness gate
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setAuthUser(user);
+      setAuthReady(true);
+      if (user && !getInitialName() && user.displayName) {
+        const shortName = user.displayName.split(' ')[0].slice(0, 18);
+        setPlayerName(shortName);
+        try {
+          localStorage.setItem(PLAYER_NAME_KEY, shortName);
+        } catch {
+          // Ignore storage errors
+        }
+      }
+      if (!user) {
+        setOpenRooms([]);
+        setActiveRoomCode(null);
+        setOnlineState(null);
+      }
+    });
+    return unsubscribe;
   }, []);
 
-  // Real-time WebSocket connection with auto-reconnect
+  // Subscribe to open public rooms while signed in and in lobby
+  const uid = authUser?.uid ?? null;
   useEffect(() => {
-    let unmounted = false;
+    if (!authReady || !uid || activeRoomCode || practiceState) return;
+    const unsubscribe = subscribeToOpenRooms(
+      (rooms) => setOpenRooms(rooms),
+      (err) => showToast(extractFriendlyError(err, 'No se pudieron cargar las mesas abiertas.'))
+    );
+    return unsubscribe;
+  }, [authReady, uid, activeRoomCode, practiceState, showToast]);
 
-    const connect = () => {
-      if (unmounted) return;
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${protocol}//${window.location.host}/ws`;
-      const ws = new WebSocket(wsUrl);
-      wsRef.current = ws;
-
-      ws.onopen = () => {
-        if (unmounted) return;
-        setConnected(true);
-        ws.send(
-          JSON.stringify({
-            type: 'register',
-            clientId: clientIdRef.current,
-            name: getInitialName() || 'Jugador',
-          } satisfies ClientMessage)
-        );
-      };
-
-      ws.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(event.data) as ServerMessage;
-          if (msg.type === 'rooms_list') {
-            setOpenRooms(msg.rooms);
-            setOnlineCount(msg.onlineCount);
-          } else if (msg.type === 'state') {
-            setPracticeState(null);
-            setSnapshot(msg.snapshot);
-          } else if (msg.type === 'left_room') {
-            setSnapshot(null);
-            sendWs({ type: 'list_rooms' });
-          } else if (msg.type === 'error') {
-            showToast(msg.message);
-          }
-        } catch {
-          // Ignore malformed payloads
+  // Restore active room if user reloads while already seated in one
+  useEffect(() => {
+    if (!authReady || !uid || activeRoomCode || practiceState) return;
+    let cancelled = false;
+    findActiveRoomForUser(uid)
+      .then((foundCode) => {
+        if (!cancelled && foundCode) {
+          setActiveRoomCode(foundCode);
         }
-      };
-
-      ws.onclose = () => {
-        if (unmounted) return;
-        setConnected(false);
-        reconnectTimerRef.current = window.setTimeout(connect, 1800);
-      };
-
-      ws.onerror = () => {
-        // Close triggers reconnect
-      };
-    };
-
-    connect();
-
+      })
+      .catch(() => {
+        // Ignore silent restore errors
+      });
     return () => {
-      unmounted = true;
-      if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
-      if (wsRef.current) wsRef.current.close();
+      cancelled = true;
     };
-  }, [sendWs, showToast]);
+  }, [authReady, uid, activeRoomCode, practiceState]);
+
+  // Live subscription to active Firestore room
+  useEffect(() => {
+    if (!authReady || !uid || !activeRoomCode) return;
+    const unsubscribe = subscribeToRoom(
+      activeRoomCode,
+      (state) => {
+        setPracticeState(null);
+        setOnlineState(state);
+      },
+      () => {
+        setOnlineState(null);
+        setActiveRoomCode(null);
+        showToast('La sala se cerró.');
+      },
+      (err) => {
+        showToast(extractFriendlyError(err, 'Error de conexión con la sala.'));
+      }
+    );
+    return unsubscribe;
+  }, [authReady, uid, activeRoomCode, showToast]);
+
+  const myClientId = practiceState ? localIdRef.current : (uid ?? localIdRef.current);
+  const activeSnapshot = practiceState
+    ? toPublicSnapshot(practiceState, localIdRef.current)
+    : onlineState && uid
+      ? toPublicSnapshot(onlineState, uid)
+      : null;
 
   // Play tactile Web Audio sound cues when state updates
-  const activeSnapshot = practiceState
-    ? toPublicSnapshot(practiceState, clientIdRef.current)
-    : snapshot;
-
   useEffect(() => {
     if (!activeSnapshot) {
       lastSoundActionRef.current = -1;
@@ -187,8 +235,8 @@ export default function App() {
   useEffect(() => {
     try {
       const url = new URL(window.location.href);
-      if (snapshot && !practiceState) {
-        url.searchParams.set('room', snapshot.roomCode);
+      if (activeRoomCode && !practiceState) {
+        url.searchParams.set('room', activeRoomCode);
       } else {
         url.searchParams.delete('room');
       }
@@ -196,7 +244,49 @@ export default function App() {
     } catch {
       // Ignore history errors
     }
-  }, [snapshot?.roomCode, practiceState]);
+  }, [activeRoomCode, practiceState]);
+
+  // Online 25s AFK turn timer + auto-play execution via Firestore transaction
+  useEffect(() => {
+    if (!onlineState || !uid || !activeRoomCode || practiceState) return;
+    if (onlineTimerRef.current) {
+      window.clearTimeout(onlineTimerRef.current);
+      onlineTimerRef.current = null;
+    }
+    if (onlineState.phase !== 'SWAP' && onlineState.phase !== 'PLAYING') return;
+
+    const activeSeat =
+      onlineState.phase === 'SWAP' ? onlineState.swapTurnSeat : onlineState.currentTurnSeat;
+    const activePlayer = onlineState.players.find((p) => p.seat === activeSeat);
+    if (!activePlayer) return;
+
+    const isMeActive = activePlayer.id === uid;
+    const expectedActionId = onlineState.lastActionId;
+
+    if (activePlayer.autoPlay) {
+      // Own client executes immediately after short readable delay; peers act as backup slightly later
+      const delayMs = isMeActive ? 1350 : 2400;
+      onlineTimerRef.current = window.setTimeout(() => {
+        void executeAutoTurnInFirestore(activeRoomCode, expectedActionId, false);
+      }, delayMs);
+      return () => {
+        if (onlineTimerRef.current) window.clearTimeout(onlineTimerRef.current);
+      };
+    }
+
+    if (onlineState.turnDeadline) {
+      // Own client marks AFK right at deadline; peers act as backup 1.4s later
+      const grace = isMeActive ? 0 : 1400;
+      const waitMs = Math.max(0, onlineState.turnDeadline - Date.now() + grace);
+      onlineTimerRef.current = window.setTimeout(() => {
+        void executeAutoTurnInFirestore(activeRoomCode, expectedActionId, true);
+      }, waitMs);
+    }
+
+    return () => {
+      if (onlineTimerRef.current) window.clearTimeout(onlineTimerRef.current);
+    };
+  }, [onlineState, uid, activeRoomCode, practiceState]);
 
   // Local practice bot turn loop + 25s AFK auto-play timer
   useEffect(() => {
@@ -274,7 +364,7 @@ export default function App() {
     };
   }, [practiceState, showToast]);
 
-  const effectiveName = playerName.trim() || 'Jugador';
+  const effectiveName = playerName.trim() || authUser?.displayName?.split(' ')[0] || 'Jugador';
 
   const handleToggleSound = () => {
     const next = !soundOn;
@@ -282,27 +372,106 @@ export default function App() {
     setSoundOn(next);
   };
 
-  // Online room actions
-  const handleCreateRoom = (maxPlayers: 2 | 3 | 4, isPrivate: boolean) => {
-    setPracticeState(null);
-    sendWs({ type: 'create_room', maxPlayers, isPrivate, name: effectiveName });
+  const handleSignIn = async () => {
+    setAuthLoading(true);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      showToast(extractFriendlyError(err, 'No se pudo iniciar sesión con Google.'));
+    } finally {
+      setAuthLoading(false);
+    }
   };
 
-  const handleJoinRoom = (roomCode: string) => {
-    setPracticeState(null);
-    sendWs({ type: 'join_room', roomCode, name: effectiveName });
+  const handleSignOut = async () => {
+    try {
+      if (activeRoomCode && uid) {
+        await leaveRoomInFirestore(uid, activeRoomCode);
+      }
+      await signOutUser();
+    } catch (err) {
+      showToast(extractFriendlyError(err, 'No se pudo cerrar sesión.'));
+    }
   };
 
-  const handleQuickMatch = (maxPlayers: 0 | 2 | 3 | 4) => {
-    setPracticeState(null);
-    sendWs({ type: 'quick_match', maxPlayers, name: effectiveName });
+  // Online room actions (Firestore)
+  const handleCreateRoom = async (maxPlayers: 2 | 3 | 4, isPrivate: boolean) => {
+    if (!uid) {
+      showToast('Inicia sesión con Google para crear una sala.');
+      return;
+    }
+    setBusyAction(true);
+    try {
+      setPracticeState(null);
+      if (activeRoomCode) {
+        await leaveRoomInFirestore(uid, activeRoomCode);
+      }
+      const res = await createRoomInFirestore(uid, effectiveName, maxPlayers, isPrivate);
+      if (!res.ok || !res.roomCode) {
+        showToast(res.error || 'No se pudo crear la sala.');
+        return;
+      }
+      setActiveRoomCode(res.roomCode);
+    } catch (err) {
+      showToast(extractFriendlyError(err, 'Error al crear la sala.'));
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleJoinRoom = async (roomCode: string) => {
+    if (!uid) {
+      showToast('Inicia sesión con Google para entrar a una sala.');
+      return;
+    }
+    setBusyAction(true);
+    try {
+      setPracticeState(null);
+      if (activeRoomCode && activeRoomCode !== roomCode.toUpperCase()) {
+        await leaveRoomInFirestore(uid, activeRoomCode);
+      }
+      const res = await joinRoomInFirestore(uid, effectiveName, roomCode);
+      if (!res.ok || !res.roomCode) {
+        showToast(res.error || 'No se pudo entrar a la sala.');
+        return;
+      }
+      setActiveRoomCode(res.roomCode);
+    } catch (err) {
+      showToast(extractFriendlyError(err, 'Error al entrar a la sala.'));
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleQuickMatch = async (maxPlayers: 0 | 2 | 3 | 4) => {
+    if (!uid) {
+      showToast('Inicia sesión con Google para buscar una mesa.');
+      return;
+    }
+    setBusyAction(true);
+    try {
+      setPracticeState(null);
+      if (activeRoomCode) {
+        await leaveRoomInFirestore(uid, activeRoomCode);
+      }
+      const res = await quickMatchInFirestore(uid, effectiveName, maxPlayers);
+      if (!res.ok || !res.roomCode) {
+        showToast(res.error || 'No se pudo encontrar mesa.');
+        return;
+      }
+      setActiveRoomCode(res.roomCode);
+    } catch (err) {
+      showToast(extractFriendlyError(err, 'Error al buscar mesa.'));
+    } finally {
+      setBusyAction(false);
+    }
   };
 
   const handleStartPractice = (botCount: 1 | 2 | 3) => {
     const total = (botCount + 1) as 2 | 3 | 4;
-    const state = createInitialGameState('LOCAL', clientIdRef.current, total, true);
+    const state = createInitialGameState('LOCAL', localIdRef.current, total, true);
     state.players.push({
-      id: clientIdRef.current,
+      id: localIdRef.current,
       name: effectiveName,
       seat: 0,
       connected: true,
@@ -329,38 +498,62 @@ export default function App() {
       });
     }
     dealNewMatch(state);
-    setSnapshot(null);
     setPracticeState(state);
   };
 
-  const handleLeave = () => {
+  const handleLeave = async () => {
     if (practiceState) {
       setPracticeState(null);
       return;
     }
-    sendWs({ type: 'leave_room' });
+    const code = activeRoomCode;
+    setActiveRoomCode(null);
+    setOnlineState(null);
+    if (code && uid) {
+      try {
+        await leaveRoomInFirestore(uid, code);
+      } catch (err) {
+        showToast(extractFriendlyError(err, 'Error al salir de la sala.'));
+      }
+    }
   };
 
-  const handleSetAutoPlay = (enabled: boolean) => {
+  const handleStartGame = async () => {
+    if (!uid || !activeRoomCode) return;
+    try {
+      const res = await startGameInFirestore(uid, activeRoomCode);
+      if (!res.ok) showToast(res.error || 'No se pudo iniciar la partida.');
+    } catch (err) {
+      showToast(extractFriendlyError(err, 'Error al iniciar la partida.'));
+    }
+  };
+
+  const handleSetAutoPlay = async (enabled: boolean) => {
     if (practiceState) {
       setPracticeState((prev) => {
         if (!prev) return prev;
         const next = structuredClone(prev);
-        const me = next.players.find((p) => p.id === clientIdRef.current);
+        const me = next.players.find((p) => p.id === localIdRef.current);
         if (me) me.autoPlay = enabled;
         return next;
       });
       return;
     }
-    sendWs({ type: 'set_auto', enabled });
+    if (!uid || !activeRoomCode) return;
+    try {
+      const res = await setAutoPlayInFirestore(uid, activeRoomCode, enabled);
+      if (!res.ok) showToast(res.error || 'No se pudo cambiar el modo automático.');
+    } catch (err) {
+      showToast(extractFriendlyError(err, 'Error al cambiar el modo automático.'));
+    }
   };
 
-  const handleSwapCards = (handCardId: string, faceUpCardId: string) => {
+  const handleSwapCards = async (handCardId: string, faceUpCardId: string) => {
     if (practiceState) {
       setPracticeState((prev) => {
         if (!prev) return prev;
         const next = structuredClone(prev);
-        const res = swapPlayerCards(next, clientIdRef.current, handCardId, faceUpCardId);
+        const res = swapPlayerCards(next, localIdRef.current, handCardId, faceUpCardId);
         if (!res.ok) {
           showToast(res.error || 'No se pudo intercambiar.');
           return prev;
@@ -369,15 +562,21 @@ export default function App() {
       });
       return;
     }
-    sendWs({ type: 'swap_cards', handCardId, faceUpCardId });
+    if (!uid || !activeRoomCode) return;
+    try {
+      const res = await swapCardsInFirestore(uid, activeRoomCode, handCardId, faceUpCardId);
+      if (!res.ok) showToast(res.error || 'No se pudo intercambiar.');
+    } catch (err) {
+      showToast(extractFriendlyError(err, 'Error al intercambiar cartas.'));
+    }
   };
 
-  const handleConfirmSwap = () => {
+  const handleConfirmSwap = async () => {
     if (practiceState) {
       setPracticeState((prev) => {
         if (!prev) return prev;
         const next = structuredClone(prev);
-        const res = confirmPlayerSwap(next, clientIdRef.current);
+        const res = confirmPlayerSwap(next, localIdRef.current);
         if (!res.ok) {
           showToast(res.error || 'No se pudo confirmar.');
           return prev;
@@ -386,15 +585,21 @@ export default function App() {
       });
       return;
     }
-    sendWs({ type: 'confirm_swap' });
+    if (!uid || !activeRoomCode) return;
+    try {
+      const res = await confirmSwapInFirestore(uid, activeRoomCode);
+      if (!res.ok) showToast(res.error || 'No se pudo confirmar.');
+    } catch (err) {
+      showToast(extractFriendlyError(err, 'Error al confirmar el intercambio.'));
+    }
   };
 
-  const handlePlayCards = (cardIds: string[]) => {
+  const handlePlayCards = async (cardIds: string[]) => {
     if (practiceState) {
       setPracticeState((prev) => {
         if (!prev) return prev;
         const next = structuredClone(prev);
-        const res = playCards(next, clientIdRef.current, cardIds);
+        const res = playCards(next, localIdRef.current, cardIds);
         if (!res.ok) {
           showToast(res.error || 'Jugada inválida.');
           return prev;
@@ -403,15 +608,21 @@ export default function App() {
       });
       return;
     }
-    sendWs({ type: 'play_cards', cardIds });
+    if (!uid || !activeRoomCode) return;
+    try {
+      const res = await playCardsInFirestore(uid, activeRoomCode, cardIds);
+      if (!res.ok) showToast(res.error || 'Jugada inválida.');
+    } catch (err) {
+      showToast(extractFriendlyError(err, 'Error al jugar cartas.'));
+    }
   };
 
-  const handleEatPile = () => {
+  const handleEatPile = async () => {
     if (practiceState) {
       setPracticeState((prev) => {
         if (!prev) return prev;
         const next = structuredClone(prev);
-        const res = eatPile(next, clientIdRef.current);
+        const res = eatPile(next, localIdRef.current);
         if (!res.ok) {
           showToast(res.error || 'No puedes recoger el pozo ahora.');
           return prev;
@@ -420,10 +631,16 @@ export default function App() {
       });
       return;
     }
-    sendWs({ type: 'eat_pile' });
+    if (!uid || !activeRoomCode) return;
+    try {
+      const res = await eatPileInFirestore(uid, activeRoomCode);
+      if (!res.ok) showToast(res.error || 'No puedes recoger el pozo ahora.');
+    } catch (err) {
+      showToast(extractFriendlyError(err, 'Error al recoger el pozo.'));
+    }
   };
 
-  const handlePlayAgain = () => {
+  const handlePlayAgain = async () => {
     if (practiceState) {
       setPracticeState((prev) => {
         if (!prev) return prev;
@@ -433,7 +650,13 @@ export default function App() {
       });
       return;
     }
-    sendWs({ type: 'play_again' });
+    if (!activeRoomCode) return;
+    try {
+      const res = await playAgainInFirestore(activeRoomCode);
+      if (!res.ok) showToast(res.error || 'No se pudo reiniciar la partida.');
+    } catch (err) {
+      showToast(extractFriendlyError(err, 'Error al reiniciar la partida.'));
+    }
   };
 
   return (
@@ -442,13 +665,17 @@ export default function App() {
         <LobbyView
           playerName={playerName}
           onPlayerNameChange={handleNameChange}
-          connected={connected}
-          onlineCount={onlineCount}
+          authUser={authUser ? { uid: authUser.uid, displayName: authUser.displayName } : null}
+          authReady={authReady}
+          authLoading={authLoading}
+          busyAction={busyAction}
           openRooms={openRooms}
           initialRoomCode={initialRoomCode}
-          onCreateRoom={handleCreateRoom}
-          onJoinRoom={handleJoinRoom}
-          onQuickMatch={handleQuickMatch}
+          onSignIn={() => void handleSignIn()}
+          onSignOut={() => void handleSignOut()}
+          onCreateRoom={(max, priv) => void handleCreateRoom(max, priv)}
+          onJoinRoom={(code) => void handleJoinRoom(code)}
+          onQuickMatch={(pref) => void handleQuickMatch(pref)}
           onStartPractice={handleStartPractice}
           onOpenRules={() => setRulesOpen(true)}
         />
@@ -457,27 +684,27 @@ export default function App() {
       {activeSnapshot && activeSnapshot.phase === 'WAITING' && (
         <WaitingRoom
           snapshot={activeSnapshot}
-          myClientId={clientIdRef.current}
-          onStartGame={() => sendWs({ type: 'start_game' })}
-          onLeave={handleLeave}
+          myClientId={myClientId}
+          onStartGame={() => void handleStartGame()}
+          onLeave={() => void handleLeave()}
         />
       )}
 
       {activeSnapshot && activeSnapshot.phase !== 'WAITING' && (
         <GameTable
           snapshot={activeSnapshot}
-          myClientId={clientIdRef.current}
+          myClientId={myClientId}
           isPracticeMode={Boolean(practiceState)}
           soundOn={soundOn}
           onToggleSound={handleToggleSound}
           onOpenRules={() => setRulesOpen(true)}
-          onLeave={handleLeave}
-          onSwapCards={handleSwapCards}
-          onConfirmSwap={handleConfirmSwap}
-          onPlayCards={handlePlayCards}
-          onEatPile={handleEatPile}
-          onSetAutoPlay={handleSetAutoPlay}
-          onPlayAgain={handlePlayAgain}
+          onLeave={() => void handleLeave()}
+          onSwapCards={(h, f) => void handleSwapCards(h, f)}
+          onConfirmSwap={() => void handleConfirmSwap()}
+          onPlayCards={(ids) => void handlePlayCards(ids)}
+          onEatPile={() => void handleEatPile()}
+          onSetAutoPlay={(en) => void handleSetAutoPlay(en)}
+          onPlayAgain={() => void handlePlayAgain()}
         />
       )}
 
@@ -486,7 +713,7 @@ export default function App() {
       {toast && (
         <div
           role="status"
-          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[60] px-4 py-2.5 rounded-lg bg-[#1C1412] border border-[#C0352B]/65 text-xs font-medium text-[#F7F4EC] shadow-2xl whitespace-nowrap"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[60] px-4 py-2.5 rounded-lg bg-[#1C1412] border border-[#C0352B]/65 text-xs font-medium text-[#F7F4EC] shadow-2xl max-w-[92vw] text-center"
         >
           {toast}
         </div>

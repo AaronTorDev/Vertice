@@ -1,0 +1,89 @@
+{
+  "entities": {
+    "Room": {
+      "title": "Room",
+      "description": "Online multiplayer Vértice game room containing lobby metadata and the synchronized game state.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 8,
+          "pattern": "^[A-Z0-9]+$",
+          "description": "Unique uppercase alphanumeric code identifying the room."
+        },
+        "isPrivate": {
+          "type": "boolean",
+          "description": "Whether the room is hidden from public matchmaking lists."
+        },
+        "hostId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the current room host."
+        },
+        "hostName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 18,
+          "description": "Display name of the current room host."
+        },
+        "maxPlayers": {
+          "type": "number",
+          "enum": [2, 3, 4],
+          "description": "Maximum number of seats at the table."
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["WAITING", "SWAP", "PLAYING", "GAME_OVER"],
+          "description": "Current lifecycle phase of the match."
+        },
+        "playerIds": {
+          "type": "array",
+          "description": "Bounded array (1 to 4) of Firebase Auth UIDs seated in the room."
+        },
+        "playerCount": {
+          "type": "number",
+          "enum": [1, 2, 3, 4],
+          "description": "Exact count of seated players matching playerIds length."
+        },
+        "state": {
+          "type": "object",
+          "description": "Full deterministic Vértice GameState stored as native Firestore maps and arrays."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the room was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last room mutation."
+        }
+      },
+      "required": [
+        "roomCode",
+        "isPrivate",
+        "hostId",
+        "hostName",
+        "maxPlayers",
+        "phase",
+        "playerIds",
+        "playerCount",
+        "state",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/rooms/{roomCode}": {
+      "schema": {
+        "$ref": "#/entities/Room"
+      },
+      "description": "Real-time multiplayer card game rooms. Public waiting rooms are listable by signed-in players; private rooms require knowing the code or membership."
+    }
+  }
+}

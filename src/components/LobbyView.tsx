@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowRight, BookOpen, Cpu, Plus, Search, Users } from 'lucide-react';
+import { ArrowRight, BookOpen, Cpu, LogIn, LogOut, Plus, Search, Users } from 'lucide-react';
 import {
   getAllCardCatalog,
   OpenRoomSummary,
@@ -8,13 +8,22 @@ import { CardVisual } from './CardVisual.tsx';
 
 const HERO_SPREAD_SRC = '/src/assets/images/hero_deck_spread_1798658244246.jpg';
 
+export interface AuthUserSummary {
+  uid: string;
+  displayName: string | null;
+}
+
 interface LobbyViewProps {
   playerName: string;
   onPlayerNameChange: (name: string) => void;
-  connected: boolean;
-  onlineCount: number;
+  authUser: AuthUserSummary | null;
+  authReady: boolean;
+  authLoading: boolean;
+  busyAction: boolean;
   openRooms: OpenRoomSummary[];
   initialRoomCode: string;
+  onSignIn: () => void;
+  onSignOut: () => void;
   onCreateRoom: (maxPlayers: 2 | 3 | 4, isPrivate: boolean) => void;
   onJoinRoom: (roomCode: string) => void;
   onQuickMatch: (maxPlayers: 0 | 2 | 3 | 4) => void;
@@ -27,10 +36,14 @@ type LobbyTab = 'create' | 'join' | 'match' | 'cpu';
 export function LobbyView({
   playerName,
   onPlayerNameChange,
-  connected,
-  onlineCount,
+  authUser,
+  authReady,
+  authLoading,
+  busyAction,
   openRooms,
   initialRoomCode,
+  onSignIn,
+  onSignOut,
   onCreateRoom,
   onJoinRoom,
   onQuickMatch,
@@ -115,16 +128,35 @@ export function LobbyView({
           </p>
 
           {/* Compact real-time lobby metadata */}
-          <div className="mt-5 flex items-center gap-2.5 text-xs text-[#F7F4EC]/60">
-            <span>{connected ? 'Servidor conectado' : 'Conectando...'}</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">
-              {onlineCount} {onlineCount === 1 ? 'en línea' : 'en línea'}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">
-              {openRooms.length} {openRooms.length === 1 ? 'mesa abierta' : 'mesas abiertas'}
-            </span>
+          <div className="mt-5 flex flex-wrap items-center gap-2.5 text-xs text-[#F7F4EC]/60">
+            {!authReady ? (
+              <span>Verificando sesión...</span>
+            ) : authUser ? (
+              <>
+                <span className="text-[#DEC07D]">
+                  Conectado como {authUser.displayName || playerName || 'Jugador'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums">
+                  {openRooms.length} {openRooms.length === 1 ? 'mesa abierta' : 'mesas abiertas'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  className="inline-flex items-center gap-1 text-[#F7F4EC]/65 hover:text-[#F7F4EC] underline underline-offset-2 transition-colors cursor-pointer"
+                >
+                  <LogOut className="w-3 h-3" />
+                  Salir
+                </button>
+              </>
+            ) : (
+              <>
+                <span>Multijugador en línea con Google</span>
+                <span aria-hidden="true">·</span>
+                <span>vs. CPU sin registro</span>
+              </>
+            )}
           </div>
 
           {/* Primary Play Panel */}
@@ -170,7 +202,26 @@ export function LobbyView({
               ))}
             </div>
 
-            {tab === 'create' && (
+            {tab !== 'cpu' && !authUser && (
+              <div className="mt-5 space-y-4">
+                <p className="text-xs text-[#F7F4EC]/75 leading-relaxed">
+                  {tab === 'join' && initialRoomCode
+                    ? `Inicia sesión con Google para entrar a la sala ${initialRoomCode}.`
+                    : 'Inicia sesión con Google para crear salas privadas, abrir mesas públicas o unirte a partidas en tiempo real.'}
+                </p>
+                <button
+                  type="button"
+                  disabled={!authReady || authLoading}
+                  onClick={onSignIn}
+                  className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-[#C69C4E] text-[#0F2621] font-semibold text-sm hover:bg-[#DEC07D] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                >
+                  <LogIn className="w-4 h-4" />
+                  {authLoading ? 'Abriendo Google...' : 'Continuar con Google'}
+                </button>
+              </div>
+            )}
+
+            {tab === 'create' && authUser && (
               <div className="mt-5 space-y-4">
                 <div className="flex items-center justify-between gap-4">
                   <span className="text-xs text-[#F7F4EC]/75">Asientos</span>
@@ -222,17 +273,17 @@ export function LobbyView({
 
                 <button
                   type="button"
-                  disabled={!connected}
+                  disabled={busyAction}
                   onClick={() => onCreateRoom(roomSize, isPrivate)}
                   className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-[#C69C4E] text-[#0F2621] font-semibold text-sm hover:bg-[#DEC07D] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
-                  Crear sala de {roomSize} jugadores
+                  {busyAction ? 'Creando sala...' : `Crear sala de ${roomSize} jugadores`}
                 </button>
               </div>
             )}
 
-            {tab === 'join' && (
+            {tab === 'join' && authUser && (
               <form onSubmit={handleJoinSubmit} className="mt-5 space-y-4">
                 <div>
                   <label htmlFor="room-code" className="block text-xs text-[#F7F4EC]/75 mb-1.5">
@@ -250,16 +301,16 @@ export function LobbyView({
                 </div>
                 <button
                   type="submit"
-                  disabled={!connected || joinCode.trim().length < 4}
+                  disabled={busyAction || joinCode.trim().length < 4}
                   className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-[#C69C4E] text-[#0F2621] font-semibold text-sm hover:bg-[#DEC07D] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
                 >
-                  Entrar a la mesa
+                  {busyAction ? 'Entrando...' : 'Entrar a la mesa'}
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </form>
             )}
 
-            {tab === 'match' && (
+            {tab === 'match' && authUser && (
               <div className="mt-5 space-y-4">
                 <div className="flex items-center justify-between gap-4">
                   <span className="text-xs text-[#F7F4EC]/75">Tamaño preferido</span>
@@ -289,12 +340,12 @@ export function LobbyView({
                 </div>
                 <button
                   type="button"
-                  disabled={!connected}
+                  disabled={busyAction}
                   onClick={() => onQuickMatch(matchPref)}
                   className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-[#C69C4E] text-[#0F2621] font-semibold text-sm hover:bg-[#DEC07D] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
                 >
                   <Search className="w-4 h-4" />
-                  Buscar mesa ahora
+                  {busyAction ? 'Buscando mesa...' : 'Buscar mesa ahora'}
                 </button>
               </div>
             )}
@@ -402,7 +453,23 @@ export function LobbyView({
           </div>
         </div>
 
-        {openRooms.length === 0 ? (
+        {!authUser ? (
+          <div className="rounded-xl border border-dashed border-[#F7F4EC]/15 bg-[#0F2621]/50 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3 text-sm text-[#F7F4EC]/70">
+              <Users className="w-5 h-5 text-[#DEC07D] shrink-0" />
+              <span>Inicia sesión con Google para ver y unirte a mesas públicas en vivo.</span>
+            </div>
+            <button
+              type="button"
+              disabled={!authReady || authLoading}
+              onClick={onSignIn}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#1A4238] hover:bg-[#23574A] text-xs font-semibold text-[#F7F4EC] border border-[#C69C4E]/35 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              Entrar con Google
+            </button>
+          </div>
+        ) : openRooms.length === 0 ? (
           <div className="rounded-xl border border-dashed border-[#F7F4EC]/15 bg-[#0F2621]/50 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-center gap-3 text-sm text-[#F7F4EC]/70">
               <Users className="w-5 h-5 text-[#DEC07D] shrink-0" />
@@ -410,9 +477,9 @@ export function LobbyView({
             </div>
             <button
               type="button"
-              disabled={!connected}
+              disabled={busyAction}
               onClick={() => onCreateRoom(4, false)}
-              className="px-4 py-2 rounded-lg bg-[#1A4238] hover:bg-[#23574A] text-xs font-semibold text-[#F7F4EC] border border-[#C69C4E]/35 transition-colors whitespace-nowrap cursor-pointer"
+              className="px-4 py-2 rounded-lg bg-[#1A4238] hover:bg-[#23574A] text-xs font-semibold text-[#F7F4EC] border border-[#C69C4E]/35 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
             >
               Abrir mesa pública
             </button>

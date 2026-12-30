@@ -1,0 +1,208 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomCode(code) {
+      return code is string && code.size() >= 4 && code.size() <= 8 && code.matches('^[A-Z0-9]+$');
+    }
+
+    function isValidPhase(phase) {
+      return phase in ['WAITING', 'SWAP', 'PLAYING', 'GAME_OVER'];
+    }
+
+    function isValidRoom(data) {
+      return data.keys().hasAll([
+          'roomCode',
+          'isPrivate',
+          'hostId',
+          'hostName',
+          'maxPlayers',
+          'phase',
+          'playerIds',
+          'playerCount',
+          'state',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomCode',
+          'isPrivate',
+          'hostId',
+          'hostName',
+          'maxPlayers',
+          'phase',
+          'playerIds',
+          'playerCount',
+          'state',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidRoomCode(data.roomCode)
+        && data.isPrivate is bool
+        && isValidId(data.hostId)
+        && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 18
+        && data.maxPlayers in [2, 3, 4]
+        && isValidPhase(data.phase)
+        && data.playerIds is list
+        && data.playerIds.size() >= 1
+        && data.playerIds.size() <= data.maxPlayers
+        && data.playerIds[0] is string
+        && data.playerIds[0].size() <= 128
+        && data.playerCount is int
+        && data.playerCount == data.playerIds.size()
+        && data.hostId in data.playerIds
+        && data.state is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isJoinAction(roomCode) {
+      return existing().phase == 'WAITING'
+        && !(request.auth.uid in existing().playerIds)
+        && existing().playerIds.size() < existing().maxPlayers
+        && request.auth.uid in incoming().playerIds
+        && incoming().playerIds.size() == existing().playerIds.size() + 1
+        && incoming().playerIds.hasAll(existing().playerIds)
+        && incoming().hostId == existing().hostId
+        && incoming().hostName == existing().hostName
+        && incoming().phase == 'WAITING'
+        && incoming().roomCode == roomCode
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'playerIds',
+          'playerCount',
+          'state',
+          'updatedAt'
+        ]);
+    }
+
+    function isLeaveAction() {
+      return request.auth.uid in existing().playerIds
+        && !(request.auth.uid in incoming().playerIds)
+        && incoming().playerIds.size() == existing().playerIds.size() - 1
+        && existing().playerIds.hasAll(incoming().playerIds)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'playerIds',
+          'playerCount',
+          'hostId',
+          'hostName',
+          'phase',
+          'state',
+          'updatedAt'
+        ]);
+    }
+
+    function isStartGameAction() {
+      return existing().phase == 'WAITING'
+        && existing().hostId == request.auth.uid
+        && existing().playerIds.size() >= 2
+        && incoming().phase == 'SWAP'
+        && incoming().hostId == existing().hostId
+        && incoming().playerIds == existing().playerIds
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'phase',
+          'state',
+          'updatedAt'
+        ]);
+    }
+
+    function isGameplayAction() {
+      return request.auth.uid in existing().playerIds
+        && existing().phase in ['SWAP', 'PLAYING']
+        && incoming().phase in ['SWAP', 'PLAYING', 'GAME_OVER']
+        && incoming().hostId == existing().hostId
+        && incoming().playerIds == existing().playerIds
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'phase',
+          'state',
+          'updatedAt'
+        ]);
+    }
+
+    function isRematchAction() {
+      return request.auth.uid in existing().playerIds
+        && existing().phase == 'GAME_OVER'
+        && incoming().phase in ['SWAP', 'WAITING']
+        && incoming().hostId == existing().hostId
+        && incoming().playerIds == existing().playerIds
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'phase',
+          'state',
+          'updatedAt'
+        ]);
+    }
+
+    match /rooms/{roomCode} {
+      allow get: if isSignedIn()
+        && isValidRoomCode(roomCode)
+        && (
+          resource == null
+          || existing().isPrivate == false
+          || request.auth.uid in existing().playerIds
+          || existing().phase == 'WAITING'
+        );
+
+      allow list: if isSignedIn()
+        && (
+          existing().isPrivate == false
+          || request.auth.uid in existing().playerIds
+        );
+
+      allow create: if isVerifiedUser()
+        && isValidRoomCode(roomCode)
+        && isValidRoom(incoming())
+        && incoming().roomCode == roomCode
+        && incoming().hostId == request.auth.uid
+        && incoming().playerIds.size() == 1
+        && incoming().playerIds[0] == request.auth.uid
+        && incoming().playerCount == 1
+        && incoming().phase == 'WAITING'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidRoomCode(roomCode)
+        && isValidRoom(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().roomCode == existing().roomCode
+        && incoming().isPrivate == existing().isPrivate
+        && incoming().maxPlayers == existing().maxPlayers
+        && (
+          isJoinAction(roomCode)
+          || isLeaveAction()
+          || isStartGameAction()
+          || isGameplayAction()
+          || isRematchAction()
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidRoomCode(roomCode)
+        && request.auth.uid in existing().playerIds
+        && existing().playerIds.size() <= 1;
+    }
+  }
+}
