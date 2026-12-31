@@ -24,10 +24,10 @@ interface LobbyViewProps {
   initialRoomCode: string;
   onSignIn: () => void;
   onSignOut: () => void;
-  onCreateRoom: (maxPlayers: 2 | 3 | 4, isPrivate: boolean) => void;
+  onCreateRoom: (maxPlayers: 2 | 3 | 4, isPrivate: boolean, autoPlayEnabled: boolean) => void;
   onJoinRoom: (roomCode: string) => void;
   onQuickMatch: (maxPlayers: 0 | 2 | 3 | 4) => void;
-  onStartPractice: (botCount: 1 | 2 | 3) => void;
+  onStartPractice: (botCount: 1 | 2 | 3, autoPlayEnabled: boolean) => void;
   onOpenRules: () => void;
 }
 
@@ -54,6 +54,7 @@ export function LobbyView({
   const [roomSize, setRoomSize] = useState<2 | 3 | 4>(4);
   const [cpuSeats, setCpuSeats] = useState<2 | 3 | 4>(4);
   const [isPrivate, setIsPrivate] = useState(true);
+  const [autoPlayEnabled, setAutoPlayEnabled] = useState(false);
   const [joinCode, setJoinCode] = useState(initialRoomCode);
   const [matchPref, setMatchPref] = useState<0 | 2 | 3 | 4>(0);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
@@ -271,10 +272,40 @@ export function LobbyView({
                   </div>
                 </div>
 
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <span className="text-xs text-[#F7F4EC]/75 block">Auto AFK (25s)</span>
+                  </div>
+                  <div className="flex items-center gap-1 p-1 rounded-lg bg-[#0B1E1A]">
+                    <button
+                      type="button"
+                      onClick={() => setAutoPlayEnabled(false)}
+                      className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        !autoPlayEnabled
+                          ? 'bg-[#1A4238] text-[#F7F4EC]'
+                          : 'text-[#F7F4EC]/60 hover:text-[#F7F4EC]'
+                      }`}
+                    >
+                      Desactivado
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAutoPlayEnabled(true)}
+                      className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        autoPlayEnabled
+                          ? 'bg-[#1A4238] text-[#F7F4EC]'
+                          : 'text-[#F7F4EC]/60 hover:text-[#F7F4EC]'
+                      }`}
+                    >
+                      Activo
+                    </button>
+                  </div>
+                </div>
+
                 <button
                   type="button"
                   disabled={busyAction}
-                  onClick={() => onCreateRoom(roomSize, isPrivate)}
+                  onClick={() => onCreateRoom(roomSize, isPrivate, autoPlayEnabled)}
                   className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-[#C69C4E] text-[#0F2621] font-semibold text-sm hover:bg-[#DEC07D] disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
@@ -383,9 +414,37 @@ export function LobbyView({
                   })}
                 </div>
 
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-xs text-[#F7F4EC]/75">Auto AFK (25s)</span>
+                  <div className="flex items-center gap-1 p-1 rounded-lg bg-[#0B1E1A]">
+                    <button
+                      type="button"
+                      onClick={() => setAutoPlayEnabled(false)}
+                      className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        !autoPlayEnabled
+                          ? 'bg-[#1A4238] text-[#F7F4EC]'
+                          : 'text-[#F7F4EC]/60 hover:text-[#F7F4EC]'
+                      }`}
+                    >
+                      Desactivado
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAutoPlayEnabled(true)}
+                      className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        autoPlayEnabled
+                          ? 'bg-[#1A4238] text-[#F7F4EC]'
+                          : 'text-[#F7F4EC]/60 hover:text-[#F7F4EC]'
+                      }`}
+                    >
+                      Activo
+                    </button>
+                  </div>
+                </div>
+
                 <button
                   type="button"
-                  onClick={() => onStartPractice((cpuSeats - 1) as 1 | 2 | 3)}
+                  onClick={() => onStartPractice((cpuSeats - 1) as 1 | 2 | 3, autoPlayEnabled)}
                   className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-[#C69C4E] text-[#0F2621] font-semibold text-sm hover:bg-[#DEC07D] transition-colors cursor-pointer"
                 >
                   <Cpu className="w-4 h-4" />
@@ -478,7 +537,7 @@ export function LobbyView({
             <button
               type="button"
               disabled={busyAction}
-              onClick={() => onCreateRoom(4, false)}
+              onClick={() => onCreateRoom(4, false, autoPlayEnabled)}
               className="px-4 py-2 rounded-lg bg-[#1A4238] hover:bg-[#23574A] text-xs font-semibold text-[#F7F4EC] border border-[#C69C4E]/35 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
             >
               Abrir mesa pública

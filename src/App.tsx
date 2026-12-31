@@ -6,10 +6,11 @@ import {
   dealNewMatch,
   eatPile,
   playCards,
+  setPlayerAutoPlay,
   swapPlayerCards,
   toPublicSnapshot,
 } from '../shared/gameEngine.ts';
-import type { GameState, OpenRoomSummary } from '../shared/types.ts';
+import { TURN_DURATION_MS, type GameState, type OpenRoomSummary } from '../shared/types.ts';
 import { GameTable } from './components/GameTable.tsx';
 import { LobbyView } from './components/LobbyView.tsx';
 import { RulesModal } from './components/RulesModal.tsx';
@@ -82,6 +83,9 @@ function extractFriendlyError(err: unknown, fallback: string): string {
         return parsed.error;
       }
     } catch {
+      if (err.message.includes('api-key-not-valid')) {
+        return 'La clave FIREBASE_API_KEY no es válida. Revisa en Vercel que no tenga comillas ni espacios, que coincida con Firebase Console y haz Redeploy.';
+      }
       if (err.message.includes('popup-closed-by-user')) {
         return 'Inicio de sesión cancelado.';
       }
@@ -98,12 +102,14 @@ function extractFriendlyError(err: unknown, fallback: string): string {
 }
 
 const BOT_NAMES = ['Sora', 'Nadir', 'Tala'];
+const PEER_AFK_BACKUP_GRACE_MS = 6000;
 
 export default function App() {
   const localIdRef = useRef<string>(getOrCreateLocalId());
   const lastSoundActionRef = useRef<number>(-1);
   const botTimerRef = useRef<number | null>(null);
   const onlineTimerRef = useRef<number | null>(null);
+  const turnObservedRef = useRef<{ key: string; observedAt: number } | null>(null);
 
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -250,7 +256,7 @@ export default function App() {
     }
   }, [activeRoomCode, practiceState]);
 
-  // Online 25s AFK turn timer + auto-play execution via Firestore transaction
+  // Online 25s AFK turn timer + auto-play execution (strictly local monotonic elapsed time to prevent clock-skew hijacking)
   useEffect(() => {
     if (!onlineState || !uid || !activeRoomCode || practiceState) return;
     if (onlineTimerRef.current) {
@@ -258,6 +264,7 @@ export default function App() {
       onlineTimerRef.current = null;
     }
     if (onlineState.phase !== 'SWAP' && onlineState.phase !== 'PLAYING') return;
+    if (onlineState.autoPlayEnabled === false) return;
 
     const activeSeat =
       onlineState.phase === 'SWAP' ? onlineState.swapTurnSeat : onlineState.currentTurnSeat;
@@ -266,26 +273,31 @@ export default function App() {
 
     const isMeActive = activePlayer.id === uid;
     const expectedActionId = onlineState.lastActionId;
+    const turnKey = `${expectedActionId}_${activeSeat}_${onlineState.phase}_${activePlayer.autoPlay ? 'a' : 'm'}`;
+    const now = Date.now();
+    if (!turnObservedRef.current || turnObservedRef.current.key !== turnKey) {
+      turnObservedRef.current = { key: turnKey, observedAt: now };
+    }
+    const elapsedLocal = Math.max(0, now - turnObservedRef.current.observedAt);
 
     if (activePlayer.autoPlay) {
-      // Own client executes immediately after short readable delay; peers act as backup slightly later
-      const delayMs = isMeActive ? 1350 : 2400;
+      // Own client executes first after readable delay; peers act as backup only if owner disconnected
+      const delayMs = isMeActive ? 1350 : 3200;
+      const waitMs = Math.max(0, delayMs - elapsedLocal);
       onlineTimerRef.current = window.setTimeout(() => {
-        void executeAutoTurnInFirestore(activeRoomCode, expectedActionId, false);
-      }, delayMs);
+        void executeAutoTurnInFirestore(activeRoomCode, expectedActionId, activeSeat, false);
+      }, waitMs);
       return () => {
         if (onlineTimerRef.current) window.clearTimeout(onlineTimerRef.current);
       };
     }
 
-    if (onlineState.turnDeadline) {
-      // Own client marks AFK right at deadline; peers act as backup 1.4s later
-      const grace = isMeActive ? 0 : 1400;
-      const waitMs = Math.max(0, onlineState.turnDeadline - Date.now() + grace);
-      onlineTimerRef.current = window.setTimeout(() => {
-        void executeAutoTurnInFirestore(activeRoomCode, expectedActionId, true);
-      }, waitMs);
-    }
+    // Never compare another device's Date.now() deadline against this device's clock
+    const targetMs = isMeActive ? TURN_DURATION_MS : TURN_DURATION_MS + PEER_AFK_BACKUP_GRACE_MS;
+    const waitMs = Math.max(0, targetMs - elapsedLocal);
+    onlineTimerRef.current = window.setTimeout(() => {
+      void executeAutoTurnInFirestore(activeRoomCode, expectedActionId, activeSeat, true);
+    }, waitMs);
 
     return () => {
       if (onlineTimerRef.current) window.clearTimeout(onlineTimerRef.current);
@@ -345,11 +357,12 @@ export default function App() {
             return executeAutoTurn(prev);
           });
         }, delayMs);
-      } else if (practiceState.turnDeadline) {
+      } else if (practiceState.autoPlayEnabled !== false && practiceState.turnDeadline) {
         const remaining = Math.max(0, practiceState.turnDeadline - Date.now());
         botTimerRef.current = window.setTimeout(() => {
           setPracticeState((prev) => {
             if (!prev || (prev.phase !== 'SWAP' && prev.phase !== 'PLAYING')) return prev;
+            if (prev.autoPlayEnabled === false) return prev;
             const seat = prev.phase === 'SWAP' ? prev.swapTurnSeat : prev.currentTurnSeat;
             const curr = prev.players.find((p) => p.seat === seat);
             if (!curr || curr.isBot || curr.autoPlay) return prev;
@@ -399,7 +412,11 @@ export default function App() {
   };
 
   // Online room actions (Firestore)
-  const handleCreateRoom = async (maxPlayers: 2 | 3 | 4, isPrivate: boolean) => {
+  const handleCreateRoom = async (
+    maxPlayers: 2 | 3 | 4,
+    isPrivate: boolean,
+    autoPlayEnabled: boolean
+  ) => {
     if (!uid) {
       showToast('Inicia sesión con Google para crear una sala.');
       return;
@@ -410,7 +427,13 @@ export default function App() {
       if (activeRoomCode) {
         await leaveRoomInFirestore(uid, activeRoomCode);
       }
-      const res = await createRoomInFirestore(uid, effectiveName, maxPlayers, isPrivate);
+      const res = await createRoomInFirestore(
+        uid,
+        effectiveName,
+        maxPlayers,
+        isPrivate,
+        autoPlayEnabled
+      );
       if (!res.ok || !res.roomCode) {
         showToast(res.error || 'No se pudo crear la sala.');
         return;
@@ -471,9 +494,15 @@ export default function App() {
     }
   };
 
-  const handleStartPractice = (botCount: 1 | 2 | 3) => {
+  const handleStartPractice = (botCount: 1 | 2 | 3, autoPlayEnabled: boolean) => {
     const total = (botCount + 1) as 2 | 3 | 4;
-    const state = createInitialGameState('LOCAL', localIdRef.current, total, true);
+    const state = createInitialGameState(
+      'LOCAL',
+      localIdRef.current,
+      total,
+      true,
+      autoPlayEnabled
+    );
     state.players.push({
       id: localIdRef.current,
       name: effectiveName,
@@ -537,8 +566,11 @@ export default function App() {
       setPracticeState((prev) => {
         if (!prev) return prev;
         const next = structuredClone(prev);
-        const me = next.players.find((p) => p.id === localIdRef.current);
-        if (me) me.autoPlay = enabled;
+        const res = setPlayerAutoPlay(next, localIdRef.current, enabled);
+        if (!res.ok) {
+          showToast(res.error || 'No se pudo cambiar el modo automático.');
+          return prev;
+        }
         return next;
       });
       return;
@@ -677,10 +709,10 @@ export default function App() {
           initialRoomCode={initialRoomCode}
           onSignIn={() => void handleSignIn()}
           onSignOut={() => void handleSignOut()}
-          onCreateRoom={(max, priv) => void handleCreateRoom(max, priv)}
+          onCreateRoom={(max, priv, auto) => void handleCreateRoom(max, priv, auto)}
           onJoinRoom={(code) => void handleJoinRoom(code)}
           onQuickMatch={(pref) => void handleQuickMatch(pref)}
-          onStartPractice={handleStartPractice}
+          onStartPractice={(bots, auto) => handleStartPractice(bots, auto)}
           onOpenRules={() => setRulesOpen(true)}
         />
       )}

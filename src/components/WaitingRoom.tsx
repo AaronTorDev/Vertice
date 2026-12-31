@@ -49,6 +49,8 @@ export function WaitingRoom({
           <span className="font-mono tabular-nums">
             {snapshot.players.length}/{snapshot.maxPlayers} asientos
           </span>
+          <span aria-hidden="true">·</span>
+          <span>{snapshot.autoPlayEnabled ? 'Auto AFK 25s' : 'Sin auto AFK'}</span>
         </div>
         <button
           type="button"

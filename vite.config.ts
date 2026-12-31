@@ -18,8 +18,10 @@ export default defineConfig(({mode}) => {
 
   const pick = (...keys: string[]): string | undefined => {
     for (const key of keys) {
-      const value = env[key] || process.env[key];
-      if (value && value.trim()) return value.trim();
+      const raw = env[key] || process.env[key];
+      if (!raw) continue;
+      const cleaned = raw.trim().replace(/^['"]|['"]$/g, '').trim();
+      if (cleaned) return cleaned;
     }
     return undefined;
   };

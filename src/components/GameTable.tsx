@@ -293,6 +293,10 @@ export function GameTable({
 
   // Live 25s turn countdown clock
   const [nowMs, setNowMs] = useState<number>(Date.now());
+  const [turnObserved, setTurnObserved] = useState<{ key: string; at: number }>({
+    key: '',
+    at: Date.now(),
+  });
   // Animated recent event overlay
   const [visibleEvent, setVisibleEvent] = useState<ActionEvent | null>(null);
 
@@ -321,9 +325,19 @@ export function GameTable({
   const isMySwapTurn = isSwapPhase && snapshot.swapTurnSeat === mySeat;
   const myActiveTurn = (isMyTurn || isMySwapTurn) && !me?.autoPlay;
 
+  const currentActiveSeat = isSwapPhase ? snapshot.swapTurnSeat : snapshot.currentTurnSeat;
+  const turnKey = `${snapshot.lastActionId}_${currentActiveSeat}_${snapshot.phase}`;
+
+  useEffect(() => {
+    setTurnObserved((prev) => (prev.key === turnKey ? prev : { key: turnKey, at: Date.now() }));
+  }, [turnKey]);
+
   const secondsLeft =
-    snapshot.turnDeadline !== null
-      ? Math.max(0, Math.ceil((snapshot.turnDeadline - nowMs) / 1000))
+    snapshot.autoPlayEnabled && (isSwapPhase || isPlaying)
+      ? Math.max(
+          0,
+          Math.ceil((TURN_DURATION_MS - Math.max(0, nowMs - turnObserved.at)) / 1000)
+        )
       : null;
 
   const activeZone: 'hand' | 'faceUp' | 'faceDown' | 'empty' = useMemo(() => {

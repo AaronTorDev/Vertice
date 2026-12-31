@@ -96,13 +96,15 @@ export function createInitialGameState(
   roomCode: string,
   hostId: string,
   maxPlayers: 2 | 3 | 4,
-  isPrivate: boolean
+  isPrivate: boolean,
+  autoPlayEnabled = true
 ): GameState {
   return {
     roomCode,
     isPrivate,
     hostId,
     maxPlayers,
+    autoPlayEnabled,
     phase: 'WAITING',
     players: [],
     deck: [],
@@ -127,7 +129,7 @@ export function createInitialGameState(
 function resetTurnTimer(state: GameState): void {
   const now = Date.now();
   state.turnStartedAt = now;
-  state.turnDeadline = now + TURN_DURATION_MS;
+  state.turnDeadline = state.autoPlayEnabled === false ? null : now + TURN_DURATION_MS;
 }
 
 function recordEvent(
@@ -742,6 +744,42 @@ export function eatPile(
   return { ok: true };
 }
 
+export function setPlayerAutoPlay(
+  state: GameState,
+  playerId: string,
+  enabled: boolean
+): { ok: boolean; error?: string } {
+  const player = getPlayerById(state, playerId);
+  if (!player) return { ok: false, error: 'Jugador no encontrado.' };
+
+  if (enabled && state.autoPlayEnabled === false) {
+    return {
+      ok: false,
+      error: 'El control automático está desactivado en esta sala.',
+    };
+  }
+
+  player.autoPlay = enabled;
+  // Always bump lastActionId so any in-flight AFK timeout transaction is aborted
+  state.lastActionId += 1;
+
+  const activeSeat = state.phase === 'SWAP' ? state.swapTurnSeat : state.currentTurnSeat;
+  if (!enabled && (state.phase === 'SWAP' || state.phase === 'PLAYING') && player.seat === activeSeat) {
+    // Give the player a full fresh turn window when retaking manual control
+    resetTurnTimer(state);
+  }
+
+  addLog(
+    state,
+    enabled
+      ? `${player.name} activó el modo automático.`
+      : `${player.name} retomó el control manual.`,
+    'neutral'
+  );
+
+  return { ok: true };
+}
+
 export function describeRequirementShort(effective: EffectiveState): string {
   switch (effective.mode) {
     case 'FREE':
@@ -783,6 +821,7 @@ export function toPublicSnapshot(
     isPrivate: state.isPrivate,
     hostId: state.hostId,
     maxPlayers: state.maxPlayers,
+    autoPlayEnabled: state.autoPlayEnabled !== false,
     phase: state.phase,
     mySeat: viewer ? viewer.seat : null,
     players: state.players

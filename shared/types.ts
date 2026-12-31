@@ -299,6 +299,7 @@ export interface GameState {
   isPrivate: boolean;
   hostId: string;
   maxPlayers: 2 | 3 | 4;
+  autoPlayEnabled?: boolean;
   phase: GamePhase;
   players: PlayerState[];
   deck: Card[];
@@ -324,6 +325,7 @@ export interface PublicGameSnapshot {
   isPrivate: boolean;
   hostId: string;
   maxPlayers: 2 | 3 | 4;
+  autoPlayEnabled: boolean;
   phase: GamePhase;
   mySeat: number | null;
   players: PublicPlayerSnapshot[];
@@ -355,7 +357,13 @@ export interface OpenRoomSummary {
 
 export type ClientMessage =
   | { type: 'register'; clientId: string; name: string }
-  | { type: 'create_room'; maxPlayers: 2 | 3 | 4; isPrivate: boolean; name: string }
+  | {
+      type: 'create_room';
+      maxPlayers: 2 | 3 | 4;
+      isPrivate: boolean;
+      autoPlayEnabled?: boolean;
+      name: string;
+    }
   | { type: 'join_room'; roomCode: string; name: string }
   | { type: 'quick_match'; maxPlayers: 0 | 2 | 3 | 4; name: string }
   | { type: 'leave_room' }

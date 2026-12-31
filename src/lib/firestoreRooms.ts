@@ -19,6 +19,7 @@ import {
   dealNewMatch,
   eatPile,
   playCards,
+  setPlayerAutoPlay,
   swapPlayerCards,
 } from '../../shared/gameEngine.ts';
 import type {
@@ -245,7 +246,8 @@ export async function createRoomInFirestore(
   uid: string,
   rawName: string,
   maxPlayers: 2 | 3 | 4,
-  isPrivate: boolean
+  isPrivate: boolean,
+  autoPlayEnabled = true
 ): Promise<RoomActionResult> {
   const name = sanitizeName(rawName);
   const firestore = requireDb();
@@ -258,7 +260,7 @@ export async function createRoomInFirestore(
         const existing = await tx.get(roomRef);
         if (existing.exists()) return false;
 
-        const state = createInitialGameState(code, uid, maxPlayers, isPrivate);
+        const state = createInitialGameState(code, uid, maxPlayers, isPrivate, autoPlayEnabled);
         state.players.push(createSeatedPlayer(uid, name, 0));
 
         tx.set(roomRef, {
@@ -536,20 +538,7 @@ export async function setAutoPlayInFirestore(
   roomCode: string,
   enabled: boolean
 ): Promise<RoomActionResult> {
-  return mutateRoomState(roomCode, (state) => {
-    const player = state.players.find((p) => p.id === uid);
-    if (!player) return { ok: false, error: 'Jugador no encontrado.' };
-    player.autoPlay = enabled;
-    state.logs.push({
-      id: `auto_${Date.now()}_${player.seat}`,
-      text: enabled
-        ? `${player.name} activó el modo automático.`
-        : `${player.name} retomó el control manual.`,
-      tone: 'neutral',
-      timestamp: Date.now(),
-    });
-    return { ok: true };
-  });
+  return mutateRoomState(roomCode, (state) => setPlayerAutoPlay(state, uid, enabled));
 }
 
 export async function playAgainInFirestore(
@@ -569,6 +558,7 @@ export async function playAgainInFirestore(
 export async function executeAutoTurnInFirestore(
   roomCode: string,
   expectedActionId: number,
+  expectedSeat: number,
   markAfk: boolean
 ): Promise<void> {
   if (!db) return;
@@ -581,9 +571,12 @@ export async function executeAutoTurnInFirestore(
       const data = snap.data() as FirestoreRoomDoc;
       const state = structuredClone(data.state);
       if (state.phase !== 'SWAP' && state.phase !== 'PLAYING') return;
+      if (state.autoPlayEnabled === false) return;
       if (state.lastActionId !== expectedActionId) return;
 
       const activeSeat = state.phase === 'SWAP' ? state.swapTurnSeat : state.currentTurnSeat;
+      if (activeSeat !== expectedSeat) return;
+
       const activePlayer = state.players.find((p) => p.seat === activeSeat);
       if (!activePlayer) return;
 

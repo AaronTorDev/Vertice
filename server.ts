@@ -9,6 +9,7 @@ import {
   dealNewMatch,
   eatPile,
   playCards,
+  setPlayerAutoPlay,
   swapPlayerCards,
   toPublicSnapshot,
 } from './shared/gameEngine.ts';
@@ -290,7 +291,14 @@ function handleMessage(socket: WebSocket, raw: string): void {
       }
 
       const code = generateRoomCode();
-      const room = createInitialGameState(code, client.clientId, maxPlayers, Boolean(msg.isPrivate));
+      const autoEnabled = msg.autoPlayEnabled !== false;
+      const room = createInitialGameState(
+        code,
+        client.clientId,
+        maxPlayers,
+        Boolean(msg.isPrivate),
+        autoEnabled
+      );
       room.players.push({
         id: client.clientId,
         name: client.name,
@@ -449,17 +457,11 @@ function handleMessage(socket: WebSocket, raw: string): void {
       if (!client.roomCode) return;
       const room = rooms.get(client.roomCode);
       if (!room) return;
-      const player = room.players.find((p) => p.id === client.clientId);
-      if (!player) return;
-      player.autoPlay = Boolean(msg.enabled);
-      room.logs.push({
-        id: `auto_${Date.now()}_${player.seat}`,
-        text: player.autoPlay
-          ? `${player.name} activó el modo automático.`
-          : `${player.name} retomó el control manual.`,
-        tone: 'neutral',
-        timestamp: Date.now(),
-      });
+      const res = setPlayerAutoPlay(room, client.clientId, Boolean(msg.enabled));
+      if (!res.ok) {
+        send(socket, { type: 'error', message: res.error || 'No se pudo cambiar el modo automático.' });
+        return;
+      }
       broadcastRoom(room);
       break;
     }
@@ -568,6 +570,7 @@ async function startServer(): Promise<void> {
     const now = Date.now();
     for (const room of rooms.values()) {
       if (room.phase !== 'SWAP' && room.phase !== 'PLAYING') continue;
+      if (room.autoPlayEnabled === false) continue;
       const activeSeat = room.phase === 'SWAP' ? room.swapTurnSeat : room.currentTurnSeat;
       const activePlayer = room.players.find((p) => p.seat === activeSeat);
       if (!activePlayer) continue;
